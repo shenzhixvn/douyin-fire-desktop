@@ -1,10 +1,12 @@
 """
-抖音自动续火花 - 桌面管理面板
+抖音自动续火花 - 桌面管理面板（Modern UI）
 
-功能：
+功能（与旧版一致）：
 - 好友 / 群聊的添加、删除、表情修改，保存到 config.json
 - 查看最近一次运行结果（成功 / 失败 / 发送数 / 错误）与当日已发记录
 - 扫码登录、Dry Run、正式运行、停止、打开日志目录
+
+界面：侧边导航 + 数据卡片 + 深色主题，纯 tkinter 实现（无额外依赖，打包不受影响）。
 """
 from __future__ import annotations
 
@@ -15,9 +17,11 @@ import sys
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, font as tkfont
 
 import panel_store as ps
+
+APP_VERSION = "1.4.0"
 
 
 def get_app_dir() -> Path:
@@ -52,124 +56,700 @@ else:
         os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(_local_cache)
 
 STATUS_COLORS = {
-    "success": "#2e9e5b",
-    "failed": "#d9534f",
-    "skipped": "#8a8a8a",
-    "duplicate": "#8a8a8a",
-    "unknown": "#8a8a8a",
+    "success": "#3DDC84",
+    "failed": "#FF5B62",
+    "skipped": "#8A93A3",
+    "duplicate": "#8A93A3",
+    "unknown": "#8A93A3",
+}
+
+STATUS_LABEL = {
+    "success": "成功",
+    "failed": "失败",
+    "skipped": "跳过",
+    "duplicate": "跳过",
+    "unknown": "—",
 }
 
 TYPE_LABEL = {"sticker": "表情", "text": "文字", "image": "图片"}
 
 
+# ════════════════════════════════════════════════════════════════════
+#  主题与基础控件
+# ════════════════════════════════════════════════════════════════════
+class Theme:
+    BG = "#0E1014"
+    SIDEBAR = "#12151B"
+    CARD = "#171B22"
+    CARD_2 = "#1D222B"
+    CARD_3 = "#232934"
+    BORDER = "#242A34"
+    TEXT = "#EDEFF3"
+    TEXT_SUB = "#98A2B3"
+    MUTED = "#6B7480"
+    ACCENT = "#FE2C55"
+    ACCENT_HOVER = "#FF4A6B"
+    ACCENT_PRESS = "#DF1F45"
+    CYAN = "#25F4EE"
+    OK = "#3DDC84"
+    WARN = "#FFB020"
+    ERR = "#FF5B62"
+    CONSOLE_BG = "#0A0C10"
+    font = "Segoe UI"
+    mono = "Consolas"
+
+
+def pick_family(root: tk.Misc, candidates: list[str]) -> str:
+    available = {f.lower() for f in tkfont.families(root)}
+    for name in candidates:
+        if name.lower() in available:
+            return name
+    return "TkDefaultFont"
+
+
+def round_points(x1: float, y1: float, x2: float, y2: float, r: float) -> list[float]:
+    r = max(0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
+    return [
+        x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r,
+        x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2,
+        x1, y2, x1, y2 - r, x1, y1 + r, x1, y1,
+    ]
+
+
+class RoundedButton(tk.Canvas):
+    """自绘圆角按钮：支持 hover / press / disabled，纯 Canvas 无需第三方库。"""
+
+    KINDS = {
+        "primary":  {"fill": Theme.ACCENT, "hover": Theme.ACCENT_HOVER, "press": Theme.ACCENT_PRESS,
+                     "text": "#FFFFFF", "border": ""},
+        "secondary": {"fill": Theme.CARD_2, "hover": Theme.CARD_3, "press": Theme.CARD_2,
+                      "text": Theme.TEXT, "border": Theme.BORDER},
+        "ghost":    {"fill": None, "hover": Theme.CARD_2, "press": Theme.CARD_3,
+                     "text": Theme.TEXT_SUB, "border": ""},
+        "danger":   {"fill": "#2A161B", "hover": "#3A1C23", "press": "#241318",
+                     "text": Theme.ERR, "border": "#43222A"},
+        "cyan":     {"fill": "#0E2C2C", "hover": "#123636", "press": "#0B2525",
+                     "text": Theme.CYAN, "border": "#1B4646"},
+    }
+
+    def __init__(self, master, text: str, command=None, kind: str = "secondary",
+                 width: int | None = None, height: int = 38, radius: int = 12,
+                 padx: int = 18, font=None, bg: str | None = None):
+        self._palette = dict(self.KINDS.get(kind, self.KINDS["secondary"]))
+        base_bg = bg or self._parent_bg(master)
+        self._palette["fill"] = self._palette["fill"] or base_bg
+
+        self._font = font or (Theme.font, 10, "bold")
+        self._command = command
+        self._enabled = True
+        self._hover = False
+
+        if width is None:
+            measured = tkfont.Font(root=master, font=self._font).measure(text)
+            width = max(88, measured + padx * 2)
+
+        super().__init__(master, width=width, height=height, bg=base_bg,
+                         highlightthickness=0, bd=0, takefocus=0)
+        self._text = text
+        self._ch = height
+        self._cw = width
+
+        self._shape = self.create_polygon(
+            round_points(0.5, 0.5, width - 0.5, height - 0.5, radius),
+            smooth=True, splinesteps=24,
+            fill=self._palette["fill"],
+            outline=self._palette["border"] or self._palette["fill"],
+            width=1,
+        )
+        self._label = self.create_text(width / 2, height / 2, text=text,
+                                       fill=self._palette["text"], font=self._font)
+
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+
+    @staticmethod
+    def _parent_bg(master) -> str:
+        try:
+            return master.cget("bg")
+        except tk.TclError:
+            return Theme.BG
+
+    # ── 交互 ──
+    def _paint(self, color: str) -> None:
+        self.itemconfigure(self._shape, fill=color)
+        border = self._palette["border"] if color == self._palette["fill"] else color
+        self.itemconfigure(self._shape, outline=border or color)
+
+    def _on_enter(self, _e=None):
+        self._hover = True
+        if self._enabled:
+            self._paint(self._palette["hover"])
+            self.configure(cursor="hand2")
+
+    def _on_leave(self, _e=None):
+        self._hover = False
+        self._paint(self._palette["fill"])
+        self.configure(cursor="")
+
+    def _on_press(self, _e=None):
+        if self._enabled:
+            self._paint(self._palette["press"])
+
+    def _on_release(self, event=None):
+        if not self._enabled:
+            return
+        inside = event is None or (0 <= event.x <= self._cw and 0 <= event.y <= self._ch)
+        self._paint(self._palette["hover"] if (inside and self._hover) else self._palette["fill"])
+        if inside and self._command is not None:
+            self._command()
+
+    def set_text(self, text: str) -> None:
+        self._text = text
+        self.itemconfigure(self._label, text=text)
+
+    def set_enabled(self, enabled: bool) -> None:
+        self._enabled = enabled
+        self._paint(self._palette["fill"] if enabled else Theme.CARD)
+        self.itemconfigure(self._label,
+                           fill=self._palette["text"] if enabled else Theme.MUTED)
+
+
+class Card(tk.Frame):
+    """带 1px 描边的卡片容器。"""
+
+    def __init__(self, master, bg: str | None = None, border: str | None = None, **kw):
+        super().__init__(master, bg=bg or Theme.CARD,
+                         highlightbackground=border or Theme.BORDER,
+                         highlightcolor=border or Theme.BORDER,
+                         highlightthickness=1, bd=0, **kw)
+
+
+class NavItem(tk.Canvas):
+    """侧边导航项：左对齐图标 + 文案，选中态高亮。"""
+
+    def __init__(self, master, text: str, command=None, height: int = 44,
+                 width: int = 184, font=None, bg: str = Theme.SIDEBAR):
+        super().__init__(master, width=width, height=height, bg=bg,
+                         highlightthickness=0, bd=0, takefocus=0)
+        self._cw, self._ch = width, height
+        self._command = command
+        self._font = font or (Theme.font, 10)
+        self._active = False
+        self._shape = self.create_polygon(
+            round_points(0.5, 0.5, width - 0.5, height - 0.5, 10),
+            smooth=True, fill=bg, outline=bg,
+        )
+        self._bar = self.create_polygon(
+            round_points(0.5, 12, 3.5, height - 12, 2), smooth=True, fill=bg,
+        )
+        self._label = self.create_text(18, height / 2, text=text, anchor="w",
+                                       fill=Theme.TEXT_SUB, font=self._font)
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+        self.bind("<ButtonRelease-1>", lambda e: self._command and self._command())
+
+    def _on_enter(self, _e=None):
+        if not self._active:
+            self.itemconfigure(self._shape, fill=Theme.CARD)
+            self.itemconfigure(self._label, fill=Theme.TEXT)
+        self.configure(cursor="hand2")
+
+    def _on_leave(self, _e=None):
+        if not self._active:
+            self.itemconfigure(self._shape, fill=Theme.SIDEBAR)
+            self.itemconfigure(self._label, fill=Theme.TEXT_SUB)
+        self.configure(cursor="")
+
+    def set_active(self, active: bool) -> None:
+        self._active = active
+        if active:
+            self.itemconfigure(self._shape, fill=Theme.CARD_2)
+            self.itemconfigure(self._label, fill=Theme.TEXT)
+            self.itemconfigure(self._bar, fill=Theme.ACCENT)
+        else:
+            self.itemconfigure(self._shape, fill=Theme.SIDEBAR)
+            self.itemconfigure(self._label, fill=Theme.TEXT_SUB)
+            self.itemconfigure(self._bar, fill=Theme.SIDEBAR)
+
+
+class StatCard(Card):
+    """概览数字卡片。"""
+
+    def __init__(self, master, caption: str, value: str = "—", accent: str = Theme.ACCENT):
+        super().__init__(master)
+        inner = tk.Frame(self, bg=Theme.CARD)
+        inner.pack(fill=tk.BOTH, expand=True, padx=14, pady=12)
+
+        tk.Frame(inner, bg=accent, width=28, height=3).pack(anchor="w")
+        self._value = tk.Label(inner, text=value, bg=Theme.CARD, fg=Theme.TEXT,
+                               font=(Theme.font, 19, "bold"), anchor="w")
+        self._value.pack(anchor="w", pady=(8, 0))
+        tk.Label(inner, text=caption, bg=Theme.CARD, fg=Theme.MUTED,
+                 font=(Theme.font, 9), anchor="w").pack(anchor="w")
+
+    def set_value(self, value: str, color: str | None = None) -> None:
+        self._value.configure(text=str(value), fg=color or Theme.TEXT)
+
+
+def styled_entry(master, textvariable=None, width: int = 8, font=None, justify="center") -> tk.Entry:
+    return tk.Entry(
+        master, textvariable=textvariable, width=width,
+        bg=Theme.CARD_2, fg=Theme.TEXT, insertbackground=Theme.TEXT,
+        relief="flat", justify=justify, font=font or (Theme.font, 10),
+        highlightthickness=1, highlightbackground=Theme.BORDER,
+        highlightcolor=Theme.ACCENT, bd=0,
+    )
+
+
+# ════════════════════════════════════════════════════════════════════
+#  主面板
+# ════════════════════════════════════════════════════════════════════
 class DouyinPanel:
     def __init__(self, root: tk.Tk):
         self.root = root
+        Theme.font = pick_family(root, [
+            "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC",
+            "Source Han Sans SC", "Noto Sans CJK SC",
+            "WenQuanYi Micro Hei", "Segoe UI", "Arial",
+        ])
+        Theme.mono = pick_family(root, ["Cascadia Mono", "Consolas", "JetBrains Mono",
+                                        "DejaVu Sans Mono", "Courier New"])
+
         self.root.title("抖音自动续火花 · 管理面板")
-        self.root.geometry("980x660")
-        self.root.minsize(880, 560)
+        self.root.configure(bg=Theme.BG)
+        self.root.geometry("1080x720")
+        self.root.minsize(960, 640)
+        self._center_window(1080, 720)
 
         self.data = ps.PanelData()
+        self._dirty = False
         self._loop: asyncio.AbstractEventLoop | None = None
         self._worker: threading.Thread | None = None
         self._task: asyncio.Future | None = None
         self._running_label: str | None = None
 
+        self._init_styles()
         self._build_ui()
         self.refresh()
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    # ── 基础 ──────────────────────────────────────────────────────────
+    def _center_window(self, w: int, h: int) -> None:
+        try:
+            sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+            self.root.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 3)}")
+        except tk.TclError:
+            pass
+
+    def _init_styles(self) -> None:
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+
+        style.configure("Modern.Treeview",
+                        background=Theme.CARD, fieldbackground=Theme.CARD,
+                        foreground=Theme.TEXT, rowheight=36, borderwidth=0,
+                        font=(Theme.font, 10))
+        style.layout("Modern.Treeview", [("Modern.Treeview.treearea", {"sticky": "nswe"})])
+        style.configure("Modern.Treeview.Heading",
+                        background=Theme.CARD, foreground=Theme.MUTED,
+                        font=(Theme.font, 9, "bold"), relief="flat", borderwidth=0,
+                        padding=(6, 9))
+        style.map("Modern.Treeview.Heading", background=[("active", Theme.CARD_2)])
+        style.map("Modern.Treeview",
+                  background=[("selected", "#2C3341")],
+                  foreground=[("selected", Theme.TEXT)])
+
+        style.configure("Modern.Vertical.TScrollbar",
+                        background=Theme.CARD_3, troughcolor=Theme.CARD,
+                        bordercolor=Theme.CARD, arrowcolor=Theme.MUTED,
+                        relief="flat", borderwidth=0, width=10)
+        style.map("Modern.Vertical.TScrollbar",
+                  background=[("active", "#323A47")])
+
+        style.configure("Modern.Horizontal.TProgressbar",
+                        troughcolor=Theme.CARD, background=Theme.ACCENT,
+                        bordercolor=Theme.CARD, lightcolor=Theme.ACCENT,
+                        darkcolor=Theme.ACCENT, thickness=4, borderwidth=0)
+
+        style.configure("Modern.TCombobox",
+                        fieldbackground=Theme.CARD_2, background=Theme.CARD_2,
+                        foreground=Theme.TEXT, arrowcolor=Theme.TEXT_SUB,
+                        bordercolor=Theme.BORDER, lightcolor=Theme.BORDER,
+                        darkcolor=Theme.BORDER, padding=4)
+        style.map("Modern.TCombobox",
+                  fieldbackground=[("readonly", Theme.CARD_2)],
+                  foreground=[("readonly", Theme.TEXT)])
+        self.root.option_add("*TCombobox*Listbox.background", Theme.CARD_2)
+        self.root.option_add("*TCombobox*Listbox.foreground", Theme.TEXT)
+        self.root.option_add("*TCombobox*Listbox.selectBackground", Theme.ACCENT)
+        self.root.option_add("*TCombobox*Listbox.selectForeground", "#FFFFFF")
+
+        style.configure("Modern.TCheckbutton",
+                        background=Theme.CARD, foreground=Theme.TEXT,
+                        focuscolor=Theme.CARD, font=(Theme.font, 10))
+        style.map("Modern.TCheckbutton",
+                  background=[("active", Theme.CARD)],
+                  foreground=[("disabled", Theme.MUTED)])
 
     # ── 界面构建 ──────────────────────────────────────────────────────
     def _build_ui(self) -> None:
-        # 顶部标题 + 状态
-        top = ttk.Frame(self.root, padding=(12, 10))
-        top.pack(fill=tk.X)
-        ttk.Label(top, text="🔥 抖音自动续火花", font=("Microsoft YaHei UI", 16, "bold")).pack(side=tk.LEFT)
-        self.status_label = ttk.Label(top, text="", foreground="gray")
-        self.status_label.pack(side=tk.RIGHT)
+        self.root.grid_rowconfigure(0, weight=1)
+        self.root.grid_columnconfigure(1, weight=1)
 
-        # ── 好友管理区 ──
-        manage = ttk.LabelFrame(self.root, text="好友与表情管理", padding=8)
-        manage.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 6))
+        self._build_sidebar()
+
+        main = tk.Frame(self.root, bg=Theme.BG)
+        main.grid(row=0, column=1, sticky="nsew")
+        main.grid_rowconfigure(1, weight=1)
+        main.grid_columnconfigure(0, weight=1)
+
+        self._build_header(main)
+        self._build_pages(main)
+        self._build_actionbar(main)
+
+        self.progress = ttk.Progressbar(self.root, mode="indeterminate",
+                                        style="Modern.Horizontal.TProgressbar")
+        self.progress.place(relx=0, rely=1.0, anchor="sw", relwidth=1.0)
+
+        self._show_page("friends")
+
+    def _build_sidebar(self) -> None:
+        bar = tk.Frame(self.root, bg=Theme.SIDEBAR, width=216)
+        bar.grid(row=0, column=0, sticky="nsew")
+        bar.grid_propagate(False)
+        bar.grid_rowconfigure(2, weight=1)
+
+        # Logo
+        logo = tk.Frame(bar, bg=Theme.SIDEBAR)
+        logo.grid(row=0, column=0, sticky="ew", padx=18, pady=(22, 6))
+        tk.Label(logo, text="🔥", bg=Theme.SIDEBAR, fg=Theme.TEXT,
+                 font=(Theme.font, 16)).pack(side=tk.LEFT)
+        txt = tk.Frame(logo, bg=Theme.SIDEBAR)
+        txt.pack(side=tk.LEFT, padx=(8, 0))
+        tk.Label(txt, text="续火花", bg=Theme.SIDEBAR, fg=Theme.TEXT,
+                 font=(Theme.font, 13, "bold"), anchor="w").pack(anchor="w")
+        tk.Label(txt, text="DOUYIN AUTO FIRE", bg=Theme.SIDEBAR, fg=Theme.MUTED,
+                 font=(Theme.mono, 7), anchor="w").pack(anchor="w")
+
+        tk.Frame(bar, bg=Theme.BORDER, height=1).grid(row=1, column=0, sticky="ew",
+                                                      padx=16, pady=(14, 14))
+
+        # 导航
+        nav = tk.Frame(bar, bg=Theme.SIDEBAR)
+        nav.grid(row=2, column=0, sticky="nsew", padx=16)
+        self.nav_items: dict[str, NavItem] = {}
+        for key, text in (("friends", "👥   好友名单"),
+                          ("log", "📜   运行日志"),
+                          ("help", "💡   使用说明")):
+            item = NavItem(nav, text, command=lambda k=key: self._show_page(k))
+            item.pack(fill=tk.X, pady=2)
+            self.nav_items[key] = item
+
+        # 底部状态
+        foot = tk.Frame(bar, bg=Theme.SIDEBAR)
+        foot.grid(row=3, column=0, sticky="ew", padx=18, pady=18)
+        self.side_dot = tk.Label(foot, text="●", bg=Theme.SIDEBAR, fg=Theme.MUTED,
+                                 font=(Theme.font, 10))
+        self.side_dot.pack(side=tk.LEFT)
+        self.side_status = tk.Label(foot, text="未登录", bg=Theme.SIDEBAR,
+                                    fg=Theme.TEXT_SUB, font=(Theme.font, 9), anchor="w")
+        self.side_status.pack(side=tk.LEFT, padx=(6, 0))
+        tk.Label(foot, text=f"v{APP_VERSION}", bg=Theme.SIDEBAR, fg=Theme.MUTED,
+                 font=(Theme.mono, 8)).pack(side=tk.RIGHT)
+
+    def _build_header(self, main: tk.Frame) -> None:
+        head = tk.Frame(main, bg=Theme.BG)
+        head.grid(row=0, column=0, sticky="ew", padx=24, pady=(22, 12))
+
+        titles = tk.Frame(head, bg=Theme.BG)
+        titles.pack(side=tk.LEFT)
+        self.page_title = tk.Label(titles, text="好友名单", bg=Theme.BG, fg=Theme.TEXT,
+                                   font=(Theme.font, 17, "bold"), anchor="w")
+        self.page_title.pack(anchor="w")
+        self.page_sub = tk.Label(titles, text="", bg=Theme.BG, fg=Theme.MUTED,
+                                 font=(Theme.font, 9), anchor="w")
+        self.page_sub.pack(anchor="w", pady=(3, 0))
+
+        right = tk.Frame(head, bg=Theme.BG)
+        right.pack(side=tk.RIGHT)
+        self.header_status = tk.Label(right, text="⚠️ 未登录", bg=Theme.CARD_2,
+                                      fg=Theme.TEXT_SUB, font=(Theme.font, 9, "bold"),
+                                      padx=12, pady=6)
+        self.header_status.pack(side=tk.LEFT, padx=(0, 10))
+        RoundedButton(right, "🔄  刷新", command=self._guard(self.refresh, "刷新"),
+                      kind="secondary", height=34, radius=10, padx=14,
+                      font=(Theme.font, 9, "bold")).pack(side=tk.LEFT)
+
+    def _build_pages(self, main: tk.Frame) -> None:
+        self.pages: dict[str, tk.Frame] = {}
+        container = tk.Frame(main, bg=Theme.BG)
+        container.grid(row=1, column=0, sticky="nsew", padx=24)
+        container.grid_rowconfigure(0, weight=1)
+        container.grid_columnconfigure(0, weight=1)
+
+        self.pages["friends"] = self._build_friends_page(container)
+        self.pages["log"] = self._build_log_page(container)
+        self.pages["help"] = self._build_help_page(container)
+
+        for page in self.pages.values():
+            page.grid(row=0, column=0, sticky="nsew")
+
+    # ── 页面 1：好友名单 ──────────────────────────────────────────────
+    def _build_friends_page(self, parent: tk.Frame) -> tk.Frame:
+        page = tk.Frame(parent, bg=Theme.BG)
+
+        # 概览卡片
+        stats = tk.Frame(page, bg=Theme.BG)
+        stats.pack(fill=tk.X)
+        for i in range(4):
+            stats.grid_columnconfigure(i, weight=1, uniform="stat")
+
+        self.card_total = StatCard(stats, "名单人数", "0", Theme.ACCENT)
+        self.card_success = StatCard(stats, "上次成功", "0", Theme.OK)
+        self.card_failed = StatCard(stats, "上次失败", "0", Theme.ERR)
+        self.card_today = StatCard(stats, "今日已发", "0", Theme.CYAN)
+        for i, card in enumerate((self.card_total, self.card_success,
+                                  self.card_failed, self.card_today)):
+            card.grid(row=0, column=i, sticky="nsew",
+                      padx=(0 if i == 0 else 8, 0 if i == 3 else 0))
+
+        # 列表卡片
+        body = Card(page)
+        body.pack(fill=tk.BOTH, expand=True, pady=(12, 0))
+
+        toolbar = tk.Frame(body, bg=Theme.CARD)
+        toolbar.pack(fill=tk.X, padx=14, pady=(12, 6))
+        tk.Label(toolbar, text="发送对象", bg=Theme.CARD, fg=Theme.TEXT,
+                 font=(Theme.font, 11, "bold")).pack(side=tk.LEFT)
+        self.list_hint = tk.Label(toolbar, text="", bg=Theme.CARD, fg=Theme.MUTED,
+                                  font=(Theme.font, 9))
+        self.list_hint.pack(side=tk.LEFT, padx=(8, 0), pady=(2, 0))
+
+        add_btn = RoundedButton(toolbar, "➕  添加", kind="primary", height=32, radius=9,
+                                padx=13, font=(Theme.font, 9, "bold"),
+                                command=self._guard(self.add_entry, "添加好友"))
+        add_btn.pack(side=tk.RIGHT, padx=(6, 0))
+        for text, fn, label in (
+            ("📋  拉取名单", self.fetch_friends, "拉取名单"),
+            ("✏️  修改", self.edit_entry, "修改表情"),
+            ("🗑  删除", self.remove_entries, "删除选中"),
+        ):
+            RoundedButton(toolbar, text, kind="secondary", height=32, radius=9, padx=12,
+                          font=(Theme.font, 9),
+                          command=self._guard(fn, label)).pack(side=tk.RIGHT, padx=(6, 0))
+
+        table = tk.Frame(body, bg=Theme.CARD)
+        table.pack(fill=tk.BOTH, expand=True, padx=14)
 
         columns = ("name", "sticker", "mtype", "status", "sent", "today", "error")
-        self.tree = ttk.Treeview(manage, columns=columns, show="headings", selectmode="extended")
+        self.tree = ttk.Treeview(table, columns=columns, show="headings",
+                                 selectmode="extended", style="Modern.Treeview")
         headings = {
-            "name": ("昵称 / 群聊", 170),
-            "sticker": ("表情 / 内容", 130),
-            "mtype": ("类型", 70),
-            "status": ("最近状态", 90),
-            "sent": ("发送数", 70),
-            "today": ("今日已发", 80),
-            "error": ("错误信息", 220),
+            "name": ("昵称 / 群聊", 165, tk.W),
+            "sticker": ("表情 / 内容", 120, tk.W),
+            "mtype": ("类型", 60, tk.CENTER),
+            "status": ("最近状态", 85, tk.CENTER),
+            "sent": ("发送数", 65, tk.CENTER),
+            "today": ("今日", 60, tk.CENTER),
+            "error": ("错误信息", 190, tk.W),
         }
-        for col, (text, width) in headings.items():
-            self.tree.heading(col, text=text)
-            self.tree.column(col, width=width, anchor=tk.CENTER if col != "error" else tk.W)
-        self.tree.tag_configure("success", foreground=STATUS_COLORS["success"])
-        self.tree.tag_configure("failed", foreground=STATUS_COLORS["failed"])
-        self.tree.tag_configure("gray", foreground=STATUS_COLORS["unknown"])
+        for col, (text, width, anchor) in headings.items():
+            self.tree.heading(col, text=text, anchor=anchor)
+            self.tree.column(col, width=width, minwidth=50, anchor=anchor,
+                             stretch=col in ("error", "name"))
+        self.tree.tag_configure("success", foreground=Theme.OK)
+        self.tree.tag_configure("failed", foreground=Theme.ERR)
+        self.tree.tag_configure("gray", foreground=Theme.MUTED)
 
-        vsb = ttk.Scrollbar(manage, orient=tk.VERTICAL, command=self.tree.yview)
+        vsb = ttk.Scrollbar(table, orient=tk.VERTICAL, command=self.tree.yview,
+                            style="Modern.Vertical.TScrollbar")
         self.tree.configure(yscrollcommand=vsb.set)
         self.tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         vsb.pack(side=tk.RIGHT, fill=tk.Y)
 
-        # 管理按钮行
-        btn_row = ttk.Frame(manage, padding=(0, 6, 0, 0))
-        btn_row.pack(fill=tk.X)
-        ttk.Button(btn_row, text="➕ 添加好友", command=self._guard(self.add_entry, "添加好友")).pack(side=tk.LEFT, padx=3)
-        ttk.Button(btn_row, text="📋 拉取名单", command=self._guard(self.fetch_friends, "拉取名单")).pack(side=tk.LEFT, padx=3)
-        ttk.Button(btn_row, text="✏️ 修改表情", command=self._guard(self.edit_entry, "修改表情")).pack(side=tk.LEFT, padx=3)
-        ttk.Button(btn_row, text="🗑 删除选中", command=self._guard(self.remove_entries, "删除选中")).pack(side=tk.LEFT, padx=3)
-        ttk.Button(btn_row, text="💾 保存配置", command=self._guard(self.save_entries, "保存配置")).pack(side=tk.LEFT, padx=3)
-        ttk.Button(btn_row, text="🔄 刷新", command=self._guard(self.refresh, "刷新")).pack(side=tk.LEFT, padx=3)
+        # 底部：间隔设置
+        footer = tk.Frame(body, bg=Theme.CARD)
+        footer.pack(fill=tk.X, padx=14, pady=12)
 
-        # 间隔设置
-        interval_row = ttk.Frame(manage, padding=(0, 6, 0, 0))
-        interval_row.pack(fill=tk.X)
-        ttk.Label(interval_row, text="好友间隔（秒）：").pack(side=tk.LEFT)
+        tk.Label(footer, text="发送间隔", bg=Theme.CARD, fg=Theme.TEXT_SUB,
+                 font=(Theme.font, 9)).pack(side=tk.LEFT)
         self.interval_min = tk.StringVar(value="60")
         self.interval_max = tk.StringVar(value="60")
-        ttk.Entry(interval_row, textvariable=self.interval_min, width=6).pack(side=tk.LEFT)
-        ttk.Label(interval_row, text=" ~ ").pack(side=tk.LEFT)
-        ttk.Entry(interval_row, textvariable=self.interval_max, width=6).pack(side=tk.LEFT)
+        styled_entry(footer, self.interval_min, width=5).pack(side=tk.LEFT, padx=(8, 0), ipady=3)
+        tk.Label(footer, text="~", bg=Theme.CARD, fg=Theme.MUTED,
+                 font=(Theme.font, 9)).pack(side=tk.LEFT, padx=6)
+        styled_entry(footer, self.interval_max, width=5).pack(side=tk.LEFT, ipady=3)
+        tk.Label(footer, text="秒", bg=Theme.CARD, fg=Theme.MUTED,
+                 font=(Theme.font, 9)).pack(side=tk.LEFT, padx=(6, 0))
 
-        # ── 任务情况区 ──
-        report = ttk.LabelFrame(self.root, text="任务情况", padding=8)
-        report.pack(fill=tk.BOTH, expand=True, padx=12, pady=6)
+        RoundedButton(footer, "💾  保存配置", kind="secondary", height=32, radius=9, padx=12,
+                      font=(Theme.font, 9, "bold"),
+                      command=self._guard(self.save_entries, "保存配置")).pack(side=tk.RIGHT)
 
-        self.summary_label = ttk.Label(report, text="", foreground="#333")
-        self.summary_label.pack(anchor=tk.W, pady=(0, 4))
+        return page
 
-        log_frame = ttk.Frame(report)
-        log_frame.pack(fill=tk.BOTH, expand=True)
-        self.log_text = tk.Listbox(
-            log_frame, font=("Consolas", 9), bg="#1e1e1e", fg="#d4d4d4",
-            height=10, relief=tk.SUNKEN, activestyle=tk.NONE,
+    # ── 页面 2：运行日志 ──────────────────────────────────────────────
+    def _build_log_page(self, parent: tk.Frame) -> tk.Frame:
+        page = tk.Frame(parent, bg=Theme.BG)
+
+        summary_card = Card(page)
+        summary_card.pack(fill=tk.X)
+        inner = tk.Frame(summary_card, bg=Theme.CARD)
+        inner.pack(fill=tk.X, padx=16, pady=14)
+        tk.Label(inner, text="最近一次运行", bg=Theme.CARD, fg=Theme.MUTED,
+                 font=(Theme.font, 9)).pack(anchor="w")
+        self.summary_label = tk.Label(inner, text="暂无记录", bg=Theme.CARD, fg=Theme.TEXT,
+                                      font=(Theme.font, 12, "bold"), anchor="w")
+        self.summary_label.pack(anchor="w", pady=(4, 0))
+
+        console_card = Card(page)
+        console_card.pack(fill=tk.BOTH, expand=True, pady=(12, 0))
+
+        bar = tk.Frame(console_card, bg=Theme.CARD)
+        bar.pack(fill=tk.X, padx=16, pady=(12, 6))
+        tk.Label(bar, text="运行日志", bg=Theme.CARD, fg=Theme.TEXT,
+                 font=(Theme.font, 11, "bold")).pack(side=tk.LEFT)
+        tk.Label(bar, text="artifacts/run.log", bg=Theme.CARD, fg=Theme.MUTED,
+                 font=(Theme.mono, 8)).pack(side=tk.LEFT, padx=(8, 0), pady=(3, 0))
+        RoundedButton(bar, "📂  日志目录", kind="ghost", height=30, radius=9, padx=10,
+                      font=(Theme.font, 9),
+                      command=self._guard(self.open_logs, "日志目录")).pack(side=tk.RIGHT)
+
+        wrap = tk.Frame(console_card, bg=Theme.CARD)
+        wrap.pack(fill=tk.BOTH, expand=True, padx=16, pady=(0, 14))
+
+        self.log_text = tk.Text(
+            wrap, bg=Theme.CONSOLE_BG, fg="#C7D0DC", insertbackground=Theme.TEXT,
+            font=(Theme.mono, 9), relief="flat", bd=0, wrap="none",
+            padx=12, pady=10, selectbackground="#2C3341", highlightthickness=0,
         )
-        log_vsb = ttk.Scrollbar(log_frame, orient=tk.VERTICAL, command=self.log_text.yview)
-        self.log_text.configure(yscrollcommand=log_vsb.set)
+        vsb = ttk.Scrollbar(wrap, orient=tk.VERTICAL, command=self.log_text.yview,
+                            style="Modern.Vertical.TScrollbar")
+        self.log_text.configure(yscrollcommand=vsb.set)
         self.log_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        log_vsb.pack(side=tk.RIGHT, fill=tk.Y)
+        vsb.pack(side=tk.RIGHT, fill=tk.Y)
+        self.log_text.tag_configure("err", foreground=Theme.ERR)
+        self.log_text.tag_configure("ok", foreground=Theme.OK)
+        self.log_text.tag_configure("sep", foreground=Theme.CYAN)
+        self.log_text.configure(state=tk.DISABLED)
 
-        # ── 底部操作 ──
-        action = ttk.Frame(self.root, padding=(12, 6, 12, 10))
-        action.pack(fill=tk.X)
-        ttk.Button(action, text="📱 扫码登录", command=self._guard(self.do_login, "扫码登录")).pack(side=tk.LEFT, padx=3)
-        ttk.Button(action, text="🧪 Dry Run", command=self._guard(self.do_dry_run, "Dry Run")).pack(side=tk.LEFT, padx=3)
-        ttk.Button(action, text="🚀 正式运行", command=self._guard(self.do_run, "正式运行")).pack(side=tk.LEFT, padx=3)
-        ttk.Button(action, text="🛑 停止", command=self._guard(self.stop_process, "停止")).pack(side=tk.LEFT, padx=3)
-        ttk.Button(action, text="📂 日志目录", command=self._guard(self.open_logs, "日志目录")).pack(side=tk.RIGHT, padx=3)
+        return page
 
-        self.progress = ttk.Progressbar(self.root, mode="indeterminate")
-        self.progress.pack(fill=tk.X, padx=12, pady=(0, 6))
+    # ── 页面 3：使用说明 ──────────────────────────────────────────────
+    def _build_help_page(self, parent: tk.Frame) -> tk.Frame:
+        page = tk.Frame(parent, bg=Theme.BG)
+
+        card = Card(page)
+        card.pack(fill=tk.BOTH, expand=True)
+        inner = tk.Frame(card, bg=Theme.CARD)
+        inner.pack(fill=tk.BOTH, expand=True, padx=20, pady=18)
+
+        tk.Label(inner, text="三步开始使用", bg=Theme.CARD, fg=Theme.TEXT,
+                 font=(Theme.font, 13, "bold")).pack(anchor="w")
+
+        steps = [
+            ("1", "扫码登录", "点击「📱 扫码登录」，在弹出的浏览器里用抖音 App 扫码，完成后会生成 storage-state.json。"),
+            ("2", "准备名单", "点「📋 拉取名单」从当前账号的会话列表勾选好友，或手动「➕ 添加」，再按需修改表情。"),
+            ("3", "先测试再正式", "先跑「🧪 Dry Run」确认能找到每个好友且不真正发送，没问题再点「🚀 正式运行」。"),
+        ]
+        for num, title, desc in steps:
+            row = tk.Frame(inner, bg=Theme.CARD)
+            row.pack(fill=tk.X, pady=(14, 0))
+            badge = tk.Canvas(row, width=26, height=26, bg=Theme.CARD,
+                              highlightthickness=0)
+            badge.create_oval(1, 1, 25, 25, fill="#2A161B", outline=Theme.ACCENT, width=1)
+            badge.create_text(13, 13, text=num, fill=Theme.ACCENT,
+                              font=(Theme.font, 9, "bold"))
+            badge.pack(side=tk.LEFT, anchor="n")
+            box = tk.Frame(row, bg=Theme.CARD)
+            box.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(10, 0))
+            tk.Label(box, text=title, bg=Theme.CARD, fg=Theme.TEXT,
+                     font=(Theme.font, 10, "bold"), anchor="w").pack(anchor="w")
+            tk.Label(box, text=desc, bg=Theme.CARD, fg=Theme.TEXT_SUB,
+                     font=(Theme.font, 9), anchor="w", justify="left",
+                     wraplength=560).pack(anchor="w", pady=(3, 0))
+
+        tk.Frame(inner, bg=Theme.BORDER, height=1).pack(fill=tk.X, pady=18)
+
+        tips = [
+            "• 登录凭证（storage-state.json）与 config.json 都在程序目录下，请勿外传。",
+            "• 失败时可到「运行日志」页查看错误；结果与截图保存在 artifacts/ 目录。",
+            "• 间隔建议 60 秒以上，频率过高更容易触发抖音风控。",
+        ]
+        for tip in tips:
+            tk.Label(inner, text=tip, bg=Theme.CARD, fg=Theme.MUTED,
+                     font=(Theme.font, 9), anchor="w", justify="left").pack(anchor="w", pady=2)
+
+        return page
+
+    # ── 底部操作栏 ────────────────────────────────────────────────────
+    def _build_actionbar(self, main: tk.Frame) -> None:
+        wrap = tk.Frame(main, bg=Theme.BG)
+        wrap.grid(row=2, column=0, sticky="ew", padx=24, pady=(12, 16))
+
+        card = Card(wrap)
+        card.pack(fill=tk.X)
+        bar = tk.Frame(card, bg=Theme.CARD)
+        bar.pack(fill=tk.X, padx=14, pady=10)
+
+        self.btn_login = RoundedButton(bar, "📱  扫码登录", kind="secondary", height=38,
+                                       command=self._guard(self.do_login, "扫码登录"))
+        self.btn_login.pack(side=tk.LEFT, padx=(0, 8))
+        self.btn_dry = RoundedButton(bar, "🧪  Dry Run", kind="cyan", height=38,
+                                     command=self._guard(self.do_dry_run, "Dry Run"))
+        self.btn_dry.pack(side=tk.LEFT, padx=(0, 8))
+        self.btn_stop = RoundedButton(bar, "🛑  停止", kind="danger", height=38,
+                                      command=self._guard(self.stop_process, "停止"))
+        self.btn_stop.pack(side=tk.LEFT)
+
+        self.btn_run = RoundedButton(bar, "🚀  正式运行", kind="primary", height=38,
+                                     padx=22, font=(Theme.font, 10, "bold"),
+                                     command=self._guard(self.do_run, "正式运行"))
+        self.btn_run.pack(side=tk.RIGHT)
+        RoundedButton(bar, "📂  日志目录", kind="ghost", height=38,
+                      command=self._guard(self.open_logs, "日志目录")).pack(side=tk.RIGHT, padx=(0, 8))
+
+    # ── 页面切换 ──────────────────────────────────────────────────────
+    PAGE_META = {
+        "friends": ("好友名单", "管理要续火花的好友 / 群聊，与每个对象的发送内容"),
+        "log": ("运行日志", "最近一次运行结果与实时日志输出"),
+        "help": ("使用说明", "第一次使用按这三步走"),
+    }
+
+    def _show_page(self, key: str) -> None:
+        page = self.pages.get(key)
+        if page is None:
+            return
+        page.tkraise()
+        for k, item in self.nav_items.items():
+            item.set_active(k == key)
+        title, sub = self.PAGE_META[key]
+        self.page_title.configure(text=title)
+        self.page_sub.configure(text=sub)
 
     # ── 数据刷新 ──────────────────────────────────────────────────────
     def refresh(self) -> None:
+        """刷新按钮：若存在未保存修改，先确认。"""
+        if getattr(self, "_dirty", False) and not messagebox.askyesno(
+                "提示", "当前有未保存的修改，刷新会丢弃它们。\n仍要继续吗？"):
+            return
+        self._reload()
+
+    def _reload(self) -> None:
+        """从磁盘重新读取配置，再整体重绘。"""
         self.data = ps.load_config(CONFIG_PATH)
+        self._dirty = False
         self.interval_min.set(str(self.data.interval_min))
         self.interval_max.set(str(self.data.interval_max))
+        self._render()
 
+    def _render(self) -> None:
+        """只按内存中的数据重绘（编辑后不会把未保存的修改冲掉）。"""
         results = ps.load_last_result(RESULT_PATH)
         summary = ps.load_result_summary(RESULT_PATH)
         today_sent = ps.load_today_sent(HISTORY_PATH, self.data.raw.get("task_id", "daily-streak"),
@@ -178,28 +758,43 @@ class DouyinPanel:
         self.tree.delete(*self.tree.get_children())
         for i, entry in enumerate(self.data.entries):
             res = results[i] if i < len(results) else {}
-            status = res.get("status", "—")
+            status = res.get("status", "unknown")
             sent = res.get("sent", 0)
             error = res.get("error") or ""
             tag = status if status in STATUS_COLORS else "gray"
-            today = "✅ 已发" if entry.name in today_sent else ""
+            today = "✅" if entry.name in today_sent else ""
             self.tree.insert(
                 "", tk.END,
                 values=(entry.name, entry.sticker, TYPE_LABEL.get(entry.msg_type, entry.msg_type),
-                        status, sent, today, error),
+                        STATUS_LABEL.get(status, status), sent, today, error),
                 tags=(tag,),
             )
 
         finished = summary["finished_at"] or "暂无记录"
-        self.summary_label.config(
-            text=f"最近运行：{finished}　|　总数 {summary['total']}　成功 {summary['success']}　"
-                 f"失败 {summary['failed']}"
+        self.summary_label.configure(
+            text=f"{finished}　·　共 {summary['total']} 个　·　成功 {summary['success']}　"
+                 f"·　失败 {summary['failed']}"
         )
 
+        self.card_total.set_value(len(self.data.entries))
+        self.card_success.set_value(summary["success"], Theme.OK)
+        self.card_failed.set_value(summary["failed"], Theme.ERR)
+        self.card_today.set_value(len(today_sent), Theme.CYAN)
+        hint = f"共 {len(self.data.entries)} 个对象"
+        if getattr(self, "_dirty", False):
+            hint += "　·　有未保存修改"
+        self.list_hint.configure(text=hint,
+                                 fg=Theme.WARN if getattr(self, "_dirty", False) else Theme.MUTED)
+
         login_ok = (APP_DIR / "storage-state.json").exists()
-        self.status_label.config(
-            text=("✅ 已登录" if login_ok else "⚠️ 未登录") + f"　|　配置 {len(self.data.entries)} 人"
+        self.header_status.configure(
+            text=f"✅ 已登录 · {len(self.data.entries)} 人" if login_ok
+            else f"⚠️ 未登录 · {len(self.data.entries)} 人",
+            fg=Theme.OK if login_ok else Theme.WARN,
         )
+        self.side_dot.configure(fg=Theme.OK if login_ok else Theme.MUTED)
+        self.side_status.configure(text="已登录" if login_ok else "未登录")
+
         self._show_log_tail()
 
     def _show_log_tail(self) -> None:
@@ -231,7 +826,8 @@ class DouyinPanel:
             messagebox.showwarning("提示", "该昵称已存在")
             return
         self.data.entries.append(ps.Entry(name=name.strip(), sticker=sticker.strip(), msg_type="sticker"))
-        self.refresh()
+        self._dirty = True
+        self._render()
 
     def edit_entry(self) -> None:
         indexes = self._selected_indexes()
@@ -249,7 +845,8 @@ class DouyinPanel:
         entry.name = name.strip()
         entry.sticker = sticker.strip()
         entry.msg_type = "sticker"
-        self.refresh()
+        self._dirty = True
+        self._render()
 
     def remove_entries(self) -> None:
         indexes = sorted(self._selected_indexes(), reverse=True)
@@ -260,7 +857,8 @@ class DouyinPanel:
             return
         for idx in indexes:
             del self.data.entries[idx]
-        self.refresh()
+        self._dirty = True
+        self._render()
 
     def save_entries(self) -> None:
         if not self.data.entries:
@@ -284,23 +882,48 @@ class DouyinPanel:
                 return
         ps.save_config(CONFIG_PATH, self.data)
         messagebox.showinfo("完成", "配置已保存")
-        self.refresh()
+        self._reload()
+
+    # ── 弹窗（统一样式） ──────────────────────────────────────────────
+    def _dialog(self, title: str, width: int, height: int) -> tk.Toplevel:
+        dlg = tk.Toplevel(self.root, bg=Theme.CARD)
+        dlg.title(title)
+        dlg.transient(self.root)
+        dlg.resizable(False, False)
+        dlg.configure(bg=Theme.CARD)
+        self.root.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - width) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - height) // 3
+        dlg.geometry(f"{width}x{height}+{max(0, x)}+{max(0, y)}")
+        return dlg
 
     def _ask_entry(self, title: str, sticker: str, values: list[str], name: str = "") -> tuple[str, str, bool]:
-        dialog = tk.Toplevel(self.root)
-        dialog.title(title)
-        dialog.transient(self.root)
-        dialog.resizable(False, False)
+        dialog = self._dialog(title, 420, 250)
         result = {"name": name, "sticker": sticker, "ok": False}
 
-        ttk.Label(dialog, text="昵称 / 群聊：").grid(row=0, column=0, padx=10, pady=10, sticky=tk.W)
-        name_var = tk.StringVar(value=name)
-        ttk.Entry(dialog, textvariable=name_var, width=24).grid(row=0, column=1, padx=10, pady=10)
+        tk.Label(dialog, text=title, bg=Theme.CARD, fg=Theme.TEXT,
+                 font=(Theme.font, 13, "bold")).pack(anchor="w", padx=22, pady=(18, 0))
+        tk.Frame(dialog, bg=Theme.BORDER, height=1).pack(fill=tk.X, padx=22, pady=(12, 0))
 
-        ttk.Label(dialog, text="表情：").grid(row=1, column=0, padx=10, pady=10, sticky=tk.W)
+        form = tk.Frame(dialog, bg=Theme.CARD)
+        form.pack(fill=tk.X, padx=22, pady=16)
+        form.grid_columnconfigure(1, weight=1)
+
+        tk.Label(form, text="昵称 / 群聊", bg=Theme.CARD, fg=Theme.TEXT_SUB,
+                 font=(Theme.font, 9)).grid(row=0, column=0, sticky="w", pady=6)
+        name_var = tk.StringVar(value=name)
+        styled_entry(form, name_var, width=24, justify="left").grid(
+            row=0, column=1, sticky="ew", padx=(12, 0), pady=6, ipady=4)
+
+        tk.Label(form, text="表情", bg=Theme.CARD, fg=Theme.TEXT_SUB,
+                 font=(Theme.font, 9)).grid(row=1, column=0, sticky="w", pady=6)
         sticker_var = tk.StringVar(value=sticker)
-        combo = ttk.Combobox(dialog, textvariable=sticker_var, values=values, width=22)
-        combo.grid(row=1, column=1, padx=10, pady=10)
+        combo = ttk.Combobox(form, textvariable=sticker_var, values=values,
+                             width=22, style="Modern.TCombobox")
+        combo.grid(row=1, column=1, sticky="ew", padx=(12, 0), pady=6, ipady=2)
+
+        actions = tk.Frame(dialog, bg=Theme.CARD)
+        actions.pack(fill=tk.X, padx=22, pady=(0, 18))
 
         def confirm():
             result["name"] = name_var.get()
@@ -308,22 +931,41 @@ class DouyinPanel:
             result["ok"] = True
             dialog.destroy()
 
-        ttk.Button(dialog, text="确定", command=confirm).grid(row=2, column=0, padx=10, pady=10)
-        ttk.Button(dialog, text="取消", command=dialog.destroy).grid(row=2, column=1, padx=10, pady=10)
+        RoundedButton(actions, "确定", kind="primary", height=36, width=110,
+                      command=confirm).pack(side=tk.RIGHT)
+        RoundedButton(actions, "取消", kind="secondary", height=36, width=110,
+                      command=dialog.destroy).pack(side=tk.RIGHT, padx=(0, 8))
+
         dialog.bind("<Return>", lambda _: confirm())
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
         dialog.grab_set()
+        name_var.set(name)
         self.root.wait_window(dialog)
         return result["name"], result["sticker"], result["ok"]
 
     # ── 进程内异步任务（不再派生 exe 子进程，避免打包后弹控制台） ──────
     def _set_log(self, text: str) -> None:
-        self.log_text.delete(0, tk.END)
+        self.log_text.configure(state=tk.NORMAL)
+        self.log_text.delete("1.0", tk.END)
         for line in text.splitlines():
-            self.log_text.insert(tk.END, line)
+            self._insert_log_line(line + "\n")
+        self.log_text.configure(state=tk.DISABLED)
         self.log_text.see(tk.END)
 
+    def _insert_log_line(self, line: str) -> None:
+        tag = ()
+        if "❌" in line or "失败" in line or "Error" in line:
+            tag = ("err",)
+        elif "✅" in line or "成功" in line:
+            tag = ("ok",)
+        elif line.startswith("──"):
+            tag = ("sep",)
+        self.log_text.insert(tk.END, line, tag)
+
     def _append_log(self, text: str) -> None:
-        self.log_text.insert(tk.END, text)
+        self.log_text.configure(state=tk.NORMAL)
+        self._insert_log_line(text + "\n")
+        self.log_text.configure(state=tk.DISABLED)
         self.log_text.see(tk.END)
         self.root.update_idletasks()
 
@@ -348,8 +990,9 @@ class DouyinPanel:
                 coro.close()
                 return
             self._ensure_loop()
+            self._show_page("log")
             self._set_log(f"── 开始: {label} ──")
-            self.progress.start(10)
+            self.progress.start(12)
             self._running_label = label
             self._task = asyncio.run_coroutine_threadsafe(coro, self._loop)
             self._task.add_done_callback(lambda f: self.root.after(0, self._on_task_done, f))
@@ -374,7 +1017,13 @@ class DouyinPanel:
         self._append_log(f"── 结束: {label} {status} ──")
         self._task = None
         self._running_label = None
-        self.refresh()
+        self._reload()
+
+    def _on_close(self) -> None:
+        if getattr(self, "_dirty", False) and not messagebox.askyesno(
+                "提示", "有未保存的修改，确定退出吗？"):
+            return
+        self.root.destroy()
 
     def stop_process(self) -> None:
         if self._task is not None and not self._task.done():
@@ -403,8 +1052,9 @@ class DouyinPanel:
         from app.chat_list import list_conversations
 
         self._ensure_loop()
+        self._show_page("log")
         self._set_log("── 开始: 拉取会话名单 ──")
-        self.progress.start(10)
+        self.progress.start(12)
         self._running_label = "拉取名单"
 
         async def wrap() -> list[str]:
@@ -433,18 +1083,19 @@ class DouyinPanel:
 
     def _pick_friends(self, names: list[str]) -> None:
         existing = {e.name for e in self.data.entries}
-        dialog = tk.Toplevel(self.root)
-        dialog.title("选择要加入的好友 / 群聊")
-        dialog.transient(self.root)
-        dialog.geometry("420x520")
+        dialog = self._dialog("选择要加入的好友 / 群聊", 460, 560)
 
-        ttk.Label(dialog, text="勾选后点击「加入选中」（已在名单中的不会重复添加）").pack(pady=8)
+        tk.Label(dialog, text="选择要加入的好友 / 群聊", bg=Theme.CARD, fg=Theme.TEXT,
+                 font=(Theme.font, 13, "bold")).pack(anchor="w", padx=20, pady=(16, 2))
+        tk.Label(dialog, text="已在名单中的对象不会重复添加", bg=Theme.CARD, fg=Theme.MUTED,
+                 font=(Theme.font, 9)).pack(anchor="w", padx=20, pady=(0, 10))
 
-        body = ttk.Frame(dialog)
-        body.pack(fill=tk.BOTH, expand=True, padx=10)
-        canvas = tk.Canvas(body)
-        vsb = ttk.Scrollbar(body, orient=tk.VERTICAL, command=canvas.yview)
-        inner = ttk.Frame(canvas)
+        body = tk.Frame(dialog, bg=Theme.CARD)
+        body.pack(fill=tk.BOTH, expand=True, padx=20)
+        canvas = tk.Canvas(body, bg=Theme.CARD, highlightthickness=0)
+        vsb = ttk.Scrollbar(body, orient=tk.VERTICAL, command=canvas.yview,
+                            style="Modern.Vertical.TScrollbar")
+        inner = tk.Frame(canvas, bg=Theme.CARD)
         inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
         canvas.create_window((0, 0), window=inner, anchor=tk.NW)
         canvas.configure(yscrollcommand=vsb.set)
@@ -456,10 +1107,14 @@ class DouyinPanel:
             var = tk.BooleanVar(value=False)
             already = name in existing
             text = name + ("（已在名单）" if already else "")
-            ttk.Checkbutton(inner, text=text, variable=var, state=tk.DISABLED if already else tk.NORMAL).pack(
-                anchor=tk.W, padx=6, pady=2
+            ttk.Checkbutton(inner, text=text, variable=var, style="Modern.TCheckbutton",
+                            state=tk.DISABLED if already else tk.NORMAL).pack(
+                anchor="w", padx=8, pady=3
             )
             checks.append((var, name))
+
+        actions = tk.Frame(dialog, bg=Theme.CARD)
+        actions.pack(fill=tk.X, padx=20, pady=14)
 
         def confirm() -> None:
             added = 0
@@ -468,10 +1123,16 @@ class DouyinPanel:
                     self.data.entries.append(ps.Entry(name=name, sticker="续火花", msg_type="sticker"))
                     added += 1
             dialog.destroy()
+            self._dirty = True
+            self._render()
+            self._show_page("friends")
             messagebox.showinfo("完成", f"已加入 {added} 个对象，请在列表中按需修改表情并保存。")
-            self.refresh()
 
-        ttk.Button(dialog, text="加入选中", command=confirm).pack(pady=8)
+        RoundedButton(actions, "加入选中", kind="primary", height=36, width=120,
+                      command=confirm).pack(side=tk.RIGHT)
+        RoundedButton(actions, "取消", kind="secondary", height=36, width=100,
+                      command=dialog.destroy).pack(side=tk.RIGHT, padx=(0, 8))
+        dialog.bind("<Escape>", lambda _: dialog.destroy())
         dialog.grab_set()
 
     def open_logs(self) -> None:
