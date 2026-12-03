@@ -105,6 +105,7 @@ echo 创建配置模板...
 if not exist "%OUTPUT_DIR%\config.json" (
     copy config.example.json "%OUTPUT_DIR%\config.json" >nul
 )
+if exist "register-task.ps1" copy register-task.ps1 "%OUTPUT_DIR%\" >nul
 
 :: 创建 .env 文件
 > "%OUTPUT_DIR%\.env" echo # 浏览器配置
@@ -131,6 +132,13 @@ if not exist "%OUTPUT_DIR%\config.json" (
 >> "%OUTPUT_DIR%\使用说明.txt" echo 5. 确认无误后点击 "🚀 正式运行"
 >> "%OUTPUT_DIR%\使用说明.txt" echo.
 >> "%OUTPUT_DIR%\使用说明.txt" echo 6. 日志和截图保存在 artifacts 文件夹
+>> "%OUTPUT_DIR%\使用说明.txt" echo.
+>> "%OUTPUT_DIR%\使用说明.txt" echo 定时运行（每天自动续，不用开面板）:
+>> "%OUTPUT_DIR%\使用说明.txt" echo - 右键 "以管理员身份运行 PowerShell"，在文件夹里执行:
+>> "%OUTPUT_DIR%\使用说明.txt" echo     powershell -ExecutionPolicy Bypass -File .\register-task.ps1
+>> "%OUTPUT_DIR%\使用说明.txt" echo - 它会注册每天 00:01 运行一次（命令: 本 exe --run）
+>> "%OUTPUT_DIR%\使用说明.txt" echo - 手跑一次: .\抖音自动续火花-桌面.exe --run（日志 artifacts\task.log）
+>> "%OUTPUT_DIR%\使用说明.txt" echo - 取消: Unregister-ScheduledTask -TaskName DouyinAutoFire -Confirm:$false
 >> "%OUTPUT_DIR%\使用说明.txt" echo.
 >> "%OUTPUT_DIR%\使用说明.txt" echo 注意事项:
 >> "%OUTPUT_DIR%\使用说明.txt" echo - storage-state.json 是登录凭证，请勿分享

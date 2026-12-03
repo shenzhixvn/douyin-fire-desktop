@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -21,7 +22,7 @@ from tkinter import ttk, messagebox, font as tkfont
 
 import panel_store as ps
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 
 
 def get_app_dir() -> Path:
@@ -55,12 +56,68 @@ else:
     if _local_cache.is_dir():
         os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(_local_cache)
 
+class Theme:
+    """深/浅两套配色，set_mode() 在运行时切换。"""
+
+    ACCENT = "#FE2C55"
+    ACCENT_HOVER = "#FF4A6B"
+    ACCENT_PRESS = "#DF1F45"
+    font = "Segoe UI"
+    mono = "Consolas"
+    mode = "dark"
+
+    DARK = {
+        "BG": "#0E1014", "SIDEBAR": "#12151B", "CARD": "#171B22",
+        "CARD_2": "#1D222B", "CARD_3": "#232934", "BORDER": "#242A34",
+        "TEXT": "#EDEFF3", "TEXT_SUB": "#98A2B3", "MUTED": "#6B7480",
+        "CYAN": "#25F4EE", "OK": "#3DDC84", "WARN": "#FFB020", "ERR": "#FF5B62",
+        "CONSOLE_BG": "#0A0C10", "CONSOLE_FG": "#C7D0DC",
+    }
+    LIGHT = {
+        "BG": "#F4F6F9", "SIDEBAR": "#FFFFFF", "CARD": "#FFFFFF",
+        "CARD_2": "#F1F3F7", "CARD_3": "#E7EBF1", "BORDER": "#E2E6ED",
+        "TEXT": "#161A21", "TEXT_SUB": "#57606E", "MUTED": "#8A93A2",
+        "CYAN": "#0E8C8D", "OK": "#169C57", "WARN": "#B26B00", "ERR": "#D93A45",
+        # 控制台在浅色下也保持深色终端，观感更稳。
+        "CONSOLE_BG": "#12161D", "CONSOLE_FG": "#D5DDE8",
+    }
+
+    @classmethod
+    def set_mode(cls, mode: str) -> None:
+        cls.mode = "light" if mode == "light" else "dark"
+        for key, value in getattr(cls, cls.mode.upper()).items():
+            setattr(cls, key, value)
+
+    @classmethod
+    def button_kinds(cls) -> dict:
+        dark = cls.mode == "dark"
+        return {
+            "primary":  {"fill": cls.ACCENT, "hover": cls.ACCENT_HOVER, "press": cls.ACCENT_PRESS,
+                         "text": "#FFFFFF", "border": ""},
+            "secondary": {"fill": cls.CARD_2, "hover": cls.CARD_3, "press": cls.CARD_2,
+                          "text": cls.TEXT, "border": cls.BORDER},
+            "ghost":    {"fill": None, "hover": cls.CARD_2, "press": cls.CARD_3,
+                         "text": cls.TEXT_SUB, "border": ""},
+            "danger":   {"fill": "#2A161B" if dark else "#FDECEF",
+                         "hover": "#3A1C23" if dark else "#FBE0E4",
+                         "press": "#241318" if dark else "#F6D2D7",
+                         "text": cls.ERR, "border": "#43222A" if dark else "#F6D2D7"},
+            "cyan":     {"fill": "#0E2C2C" if dark else "#E4F6F6",
+                         "hover": "#123636" if dark else "#D5F1F1",
+                         "press": "#0B2525" if dark else "#C7ECEC",
+                         "text": cls.CYAN, "border": "#1B4646" if dark else "#C7ECEC"},
+        }
+
+
+Theme.set_mode("dark")
+
+
 STATUS_COLORS = {
-    "success": "#3DDC84",
-    "failed": "#FF5B62",
-    "skipped": "#8A93A3",
-    "duplicate": "#8A93A3",
-    "unknown": "#8A93A3",
+    "success": Theme.OK,
+    "failed": Theme.ERR,
+    "skipped": Theme.MUTED,
+    "duplicate": Theme.MUTED,
+    "unknown": Theme.MUTED,
 }
 
 STATUS_LABEL = {
@@ -77,28 +134,6 @@ TYPE_LABEL = {"sticker": "表情", "text": "文字", "image": "图片"}
 # ════════════════════════════════════════════════════════════════════
 #  主题与基础控件
 # ════════════════════════════════════════════════════════════════════
-class Theme:
-    BG = "#0E1014"
-    SIDEBAR = "#12151B"
-    CARD = "#171B22"
-    CARD_2 = "#1D222B"
-    CARD_3 = "#232934"
-    BORDER = "#242A34"
-    TEXT = "#EDEFF3"
-    TEXT_SUB = "#98A2B3"
-    MUTED = "#6B7480"
-    ACCENT = "#FE2C55"
-    ACCENT_HOVER = "#FF4A6B"
-    ACCENT_PRESS = "#DF1F45"
-    CYAN = "#25F4EE"
-    OK = "#3DDC84"
-    WARN = "#FFB020"
-    ERR = "#FF5B62"
-    CONSOLE_BG = "#0A0C10"
-    font = "Segoe UI"
-    mono = "Consolas"
-
-
 def pick_family(root: tk.Misc, candidates: list[str]) -> str:
     available = {f.lower() for f in tkfont.families(root)}
     for name in candidates:
@@ -119,23 +154,11 @@ def round_points(x1: float, y1: float, x2: float, y2: float, r: float) -> list[f
 class RoundedButton(tk.Canvas):
     """自绘圆角按钮：支持 hover / press / disabled，纯 Canvas 无需第三方库。"""
 
-    KINDS = {
-        "primary":  {"fill": Theme.ACCENT, "hover": Theme.ACCENT_HOVER, "press": Theme.ACCENT_PRESS,
-                     "text": "#FFFFFF", "border": ""},
-        "secondary": {"fill": Theme.CARD_2, "hover": Theme.CARD_3, "press": Theme.CARD_2,
-                      "text": Theme.TEXT, "border": Theme.BORDER},
-        "ghost":    {"fill": None, "hover": Theme.CARD_2, "press": Theme.CARD_3,
-                     "text": Theme.TEXT_SUB, "border": ""},
-        "danger":   {"fill": "#2A161B", "hover": "#3A1C23", "press": "#241318",
-                     "text": Theme.ERR, "border": "#43222A"},
-        "cyan":     {"fill": "#0E2C2C", "hover": "#123636", "press": "#0B2525",
-                     "text": Theme.CYAN, "border": "#1B4646"},
-    }
-
     def __init__(self, master, text: str, command=None, kind: str = "secondary",
                  width: int | None = None, height: int = 38, radius: int = 12,
                  padx: int = 18, font=None, bg: str | None = None):
-        self._palette = dict(self.KINDS.get(kind, self.KINDS["secondary"]))
+        kinds = Theme.button_kinds()
+        self._palette = dict(kinds.get(kind, kinds["secondary"]))
         base_bg = bg or self._parent_bg(master)
         self._palette["fill"] = self._palette["fill"] or base_bg
 
@@ -230,8 +253,9 @@ class NavItem(tk.Canvas):
     """侧边导航项：左对齐图标 + 文案，选中态高亮。"""
 
     def __init__(self, master, text: str, command=None, height: int = 44,
-                 width: int = 184, font=None, bg: str = Theme.SIDEBAR):
-        super().__init__(master, width=width, height=height, bg=bg,
+                 width: int = 184, font=None, bg: str | None = None):
+        base_bg = bg or Theme.SIDEBAR
+        super().__init__(master, width=width, height=height, bg=base_bg,
                          highlightthickness=0, bd=0, takefocus=0)
         self._cw, self._ch = width, height
         self._command = command
@@ -318,6 +342,7 @@ class DouyinPanel:
                                         "DejaVu Sans Mono", "Courier New"])
 
         self.root.title("抖音自动续火花 · 管理面板")
+        self._load_theme_pref()
         self.root.configure(bg=Theme.BG)
         self.root.geometry("1080x720")
         self.root.minsize(960, 640)
@@ -334,6 +359,37 @@ class DouyinPanel:
         self._build_ui()
         self.refresh()
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    # ── 主题 ──────────────────────────────────────────────────────────
+    THEME_PREF_PATH = APP_DIR / "ui.json"
+
+    def _load_theme_pref(self) -> None:
+        try:
+            raw = json.loads(self.THEME_PREF_PATH.read_text(encoding="utf-8"))
+            Theme.set_mode(str(raw.get("theme", "dark")))
+        except (OSError, json.JSONDecodeError, ValueError):
+            Theme.set_mode("dark")
+
+    def _save_theme_pref(self) -> None:
+        try:
+            self.THEME_PREF_PATH.write_text(
+                json.dumps({"theme": Theme.mode}, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            pass
+
+    def _toggle_theme(self) -> None:
+        Theme.set_mode("light" if Theme.mode == "dark" else "dark")
+        self._save_theme_pref()
+        self._rebuild_ui()
+
+    def _rebuild_ui(self) -> None:
+        """切换主题后整体重建（控件颜色在创建时绑定，重建最干净）。"""
+        for child in self.root.winfo_children():
+            child.destroy()
+        self.root.configure(bg=Theme.BG)
+        self._init_styles()
+        self._build_ui()
+        self._render()
 
     # ── 基础 ──────────────────────────────────────────────────────────
     def _center_window(self, w: int, h: int) -> None:
@@ -450,9 +506,17 @@ class DouyinPanel:
             item.pack(fill=tk.X, pady=2)
             self.nav_items[key] = item
 
+        # 主题切换
+        theme_row = tk.Frame(bar, bg=Theme.SIDEBAR)
+        theme_row.grid(row=3, column=0, sticky="ew", padx=16, pady=(0, 6))
+        RoundedButton(theme_row, "☀️   浅色模式" if Theme.mode == "dark" else "🌙   深色模式",
+                      kind="ghost", height=34, width=184, radius=10,
+                      font=(Theme.font, 9),
+                      command=self._toggle_theme).pack(fill=tk.X)
+
         # 底部状态
         foot = tk.Frame(bar, bg=Theme.SIDEBAR)
-        foot.grid(row=3, column=0, sticky="ew", padx=18, pady=18)
+        foot.grid(row=4, column=0, sticky="ew", padx=18, pady=(6, 18))
         self.side_dot = tk.Label(foot, text="●", bg=Theme.SIDEBAR, fg=Theme.MUTED,
                                  font=(Theme.font, 10))
         self.side_dot.pack(side=tk.LEFT)
@@ -624,7 +688,7 @@ class DouyinPanel:
         wrap.pack(fill=tk.BOTH, expand=True, padx=16, pady=(0, 14))
 
         self.log_text = tk.Text(
-            wrap, bg=Theme.CONSOLE_BG, fg="#C7D0DC", insertbackground=Theme.TEXT,
+            wrap, bg=Theme.CONSOLE_BG, fg=Theme.CONSOLE_FG, insertbackground=Theme.CONSOLE_FG,
             font=(Theme.mono, 9), relief="flat", bd=0, wrap="none",
             padx=12, pady=10, selectbackground="#2C3341", highlightthickness=0,
         )
@@ -1190,9 +1254,46 @@ def _selfcheck() -> int:
     return code
 
 
+def _run_once() -> int:
+    """无界面单次运行（供 Windows 任务计划 / 定时任务调用 exe 使用）。
+
+    输出写入 artifacts/task.log，与 run-task.bat 保持一致；
+    其他参数（如 --dry-run）原样透传给底层 CLI。
+    """
+    import datetime
+    import traceback
+
+    log = APP_DIR / "artifacts" / "task.log"
+    log.parent.mkdir(exist_ok=True)
+
+    forwarded = [a for a in sys.argv if a not in ("--run", "--once")]
+    saved_argv = list(sys.argv)
+    sys.argv = forwarded
+
+    with log.open("a", encoding="utf-8") as fh:
+        saved_out, saved_err = sys.stdout, sys.stderr
+        sys.stdout = sys.stderr = fh
+        code = 1
+        try:
+            stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            print(f"\n===== {stamp} 定时运行开始 =====", flush=True)
+            from app.cli import run_cli
+            code = run_cli()
+            stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            print(f"===== {stamp} 结束，退出码 {code} =====", flush=True)
+        except Exception:
+            traceback.print_exc()
+        finally:
+            sys.stdout, sys.stderr = saved_out, saved_err
+            sys.argv = saved_argv
+    return code
+
+
 def main() -> None:
     if "--selfcheck" in sys.argv:
         raise SystemExit(_selfcheck())
+    if "--run" in sys.argv or "--once" in sys.argv:
+        raise SystemExit(_run_once())
     root = tk.Tk()
     DouyinPanel(root)
     root.mainloop()
