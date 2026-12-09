@@ -1,0 +1,35 @@
+# 版权与归属声明（NOTICE）
+
+本仓库 `douyin-fire-desktop` 是
+[unmev/douyin-auto-fire](https://github.com/unmev/douyin-auto-fire)
+的衍生版本（Fork / 修改版）。请与 [LICENSE](LICENSE) 一并阅读。
+
+## 一、上游代码归属
+
+- 原始项目版权：Copyright (c) 2026 unmev
+- 原始项目授权：PolyForm Noncommercial License 1.0.0
+- 上游基础自动化模块（浏览器启动、会话定位、消息发送、风控判断、通知、
+  历史记录、多账号、配置解析等）的版权归原作者 **unmev** 所有，
+  相关代码仍沿用上游许可条款。
+
+## 二、本仓库新增 / 修改部分归属
+
+下列为本仓库在上游基础上新增或重写的桌面面板及配套代码：
+
+- `gui.py` —— Tkinter 桌面管理面板
+- `panel_store.py` —— 面板配置 / 结果读写层
+- `app/cli.py` —— 命令行入口封装
+- `app/chat_list.py` —— 会话列表读取
+- `app/login.py` —— 扫码登录流程
+- `scripts/login_auto.py` —— 自动登录脚本
+- 面板相关文档与打包配置
+
+上述部分版权：Copyright (c) 2026 shenzhixvn。
+
+## 三、使用约束
+
+- 本仓库**整体仍受上游 PolyForm Noncommercial License 1.0.0 约束**，仅限非商业用途。
+- 未经原作者授权，不得将本项目或其衍生版本用于商业用途、收费服务、
+  付费部署、SaaS 或其他营利性场景。
+- 商业授权请联系原作者 **unmev**。
+- 上游的版权声明与许可条款必须保留，不得删除或替换为其他宽松协议。
